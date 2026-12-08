@@ -1,0 +1,211 @@
+\documentclass[10pt,twocolumn]{article}
+
+\usepackage[margin=0.8in]{geometry}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{natbib}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{enumitem}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  citecolor=blue!60!black,
+  urlcolor=blue!60!black
+}
+
+\title{\textbf{Do Extra Latent Loops Erase Pedagogical Theory-of-Mind Steering?}\\
+\large Empirical Evidence of a Depth-vs.-Steerability Tradeoff in Recurrent-Depth Transformers}
+
+\author{
+  Dylan Ler \and Autonomous Research Execution (\texttt{dylanler/loop-depth-tom-tradeoff})
+}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Weight-tied recurrent-depth transformers scale test-time compute by iterating a shared core block in latent space, exhibiting self-correcting attractor dynamics that recover from adversarial or generic activation perturbations. We ask whether this same contractive dynamics erases \emph{helpful} Theory-of-Mind (ToM) steering vectors designed to overcome ``Lazy Theory of Mind'' in pedagogical tutoring. Evaluating \texttt{Huginn-0125} across loop depths $k \in \{1,2,4,6,8,16\}$ and steering strengths $\alpha \in \{0.10,0.20,0.35\}$ on a 120-item Lazy ToM benchmark (60 paired novice/expert queries across 6 domains), a 40-item False-Belief suite, a 40-item Adversarial sycophancy control, and 5-realization norm-matched random controls, we find that extra latent loops \emph{completely erase} single-shot Pedagogical-ToM steering: 93.7\% of behavioral lift vanishes after a single extra loop ($+0.373 \to +0.023$ log-prob margin) and 100.0\% is erased by $k=8\text{--}16$ ($p = 2.71\times 10^{-29}$, Cohen's $d=2.74$). Strikingly, helpful Pedagogical-ToM vectors decay \emph{nearly twice as fast} in residual cosine alignment as adversarial sycophancy vectors (half-life $0.99$ vs.\ $1.88$ loops), while perturbation norm contracts geometrically ($R^2 = 0.9994$). Mechanistically, because Huginn uses a \emph{re-read loop} ($\mathrm{Adapter}([x_t; e])$), injecting once into the prelude anchor $e$ shifts the fixed-point attractor and retains 42.8\% of $k=1$ lift at $k=16$ without per-step hooks, while persistent per-loop re-injection retains 77.7\%. Finally, contrasting latent recurrence against explicit Chain-of-Thought (CoT) depth ($d_{\mathrm{CoT}} \in \{0,16,48,96\}$ tokens) in \texttt{Qwen2.5-7B-Instruct} reveals a sharp divergence: persistent steering under 96-token CoT selectively attenuates adversarial sycophancy by 50\% ($+0.458 \to +0.230$; flip rate $20.0\% \to 7.5\%$) while preserving 99.6\% of Pedagogical-ToM steering ($+0.543 \to +0.541$).
+\end{abstract}
+
+\section{Introduction}
+Recurrent-depth (looped) language models such as Huginn-0125 \citep{geiping2025huginn} decouple parameter count from test-time computation by iterating a weight-tied core transformer block $k$ times per token. Recent mechanistic analyses report that looped models exhibit contractive fixed-point dynamics that allow them to recover from activation perturbations and adversarial steering \citep{mats2026loopedrecovery,monitoring2026looped}. While self-correction is desirable for adversarial robustness, activation steering is increasingly used for \emph{beneficial} alignment---notably for fixing \emph{Lazy Theory of Mind} (ToM), where frontier models internally represent a novice user's prerequisite gap yet fail to adapt their explanation without targeted steering \citep{offpolicy2026lazytom,bortoletto2025brittle,li2026costom,ler2026tom}.
+
+This creates a fundamental tension: \emph{do extra latent loops also erase helpful Pedagogical-ToM steering, inducing a depth-vs.-steerability tradeoff?} Moreover, does the recurrent attractor treat helpful pedagogical steering and harmful adversarial steering symmetrically, and how does latent loop depth compare to explicit Chain-of-Thought (CoT) token depth?
+
+We investigate these questions from first principles across both latent recurrence (\texttt{tomg-group-umd/huginn-0125}) and explicit CoT (\texttt{Qwen/Qwen2.5-7B-Instruct}). Our contributions are:
+\begin{enumerate}[leftmargin=*,nosep]
+  \item \textbf{Empirical Proof of Rapid Pedagogical-ToM Erasure:} Single-shot loop-entry ToM steering loses 93.7\% of its behavioral lift after one additional loop ($k=1 \to 2$) and 100\% by $k=8\text{--}16$ across all 6 technical domains, confirmed in both log-probability margins and open-ended generation readability.
+  \item \textbf{Asymmetric Decay Favoring Adversarial Over Helpful Steering:} In residual cosine space, Pedagogical-ToM steering decays nearly $2\times$ faster than Adversarial sycophancy steering (half-life $0.99$ vs.\ $1.88$ loops), while 5-realization norm-matched random controls \citep{blackbox2026random} confirm zero spurious behavioral lift.
+  \item \textbf{Re-Read Anchor Mechanism and Single-Shot Fix:} Explaining erasure via Huginn's re-read adapter $\mathrm{Adapter}([x_t; e])$, we show that a single injection into the prelude output $e$ shifts the attractor and retains 42.8\% of $k=1$ lift at $k=16$ (vs.\ 0\% for loop-entry), while persistent re-injection retains 77.7\%.
+  \item \textbf{Latent Loops vs.\ Explicit CoT Divergence:} Whereas persistent steering in Huginn amplifies adversarial sycophancy at deeper loops, explicit 96-token CoT in Qwen2.5-7B-Instruct cuts persistent adversarial lift in half while preserving 99.6\% of Pedagogical-ToM lift.
+\end{enumerate}
+
+\section{Related Work}
+\paragraph{Recurrent-Depth Transformers and Latent Dynamics.}
+\citet{geiping2025huginn} introduced Huginn-0125, a 3.5B-parameter recurrent-depth transformer with a 2-layer prelude, 4-layer weight-tied core block, and 2-layer coda. Subsequent mechanistic studies distinguish \emph{re-read loops} (such as Huginn, which re-inject the prelude output at every step) from \emph{carry loops} \citep{monitoring2026looped}, show that looped models can suffer from late-loop overthinking and retention-vs.-reuse gaps \citep{retention2026looped}, and observe recovery from activation steering perturbations \citep{mats2026loopedrecovery}.
+
+\paragraph{Theory of Mind and Activation Steering.}
+Comprehensive surveys highlight persistent gaps between surface ToM accuracy and robust mental-state adaptation \citep{chen2025tomsurvey,ler2026tom}. \citet{bortoletto2025brittle} showed that internal belief representations are structured yet brittle to prompt phrasing and can be repaired via activation edits. \citet{li2026costom} proposed CoSToM for causal-oriented intrinsic ToM alignment, and \citet{offpolicy2026lazytom} identified \emph{Lazy Theory of Mind} in pedagogical tutoring---demonstrating that a single contrastive steering vector fixes teaching failures across domains. Methodologically, activation addition \citep{turner2023actadd,rimsky2024caa} requires norm-matched multi-realization random-vector controls to rule out off-manifold norm artifacts \citep{blackbox2026random}.
+
+\section{Methodology}
+\subsection{Recurrent-Depth Formulation and Injection Regimes}
+In \texttt{Huginn-0125}, input embeddings pass through a 2-layer prelude producing a constant token-level anchor $e \in \mathbb{R}^{T \times d}$ ($d=5280$). Starting from an initial latent state $x_0$ (fixed per sequence with identical random seed across baseline and steered runs to eliminate initialization variance), each recurrent iteration $t \in \{0,\dots,k-1\}$ applies:
+\begin{equation}
+  x_{t+1} = \mathrm{CoreBlock}\!\left(\mathrm{Adapter}\!\left([x_t \,;\, e]\right)\right),
+\end{equation}
+followed by $\mathrm{LN}_f$, a 2-layer coda, and the language-model head. Because full-sequence scoring uses no step-dependent parameters, rolling out to $k_{\max}=16$ and evaluating the coda at checkpoints $k \in \{1,2,4,6,8,16\}$ yields bit-for-bit exact logits for every loop depth simultaneously.
+
+We extract unit-normalized contrastive steering vectors $\hat{v}_{\mathrm{ToM}}$ and $\hat{v}_{\mathrm{Adv}}$ at the post-step-0 state $x_1$ on strictly disjoint extraction sets (24 ToM pairs; 20 Adversarial pairs), and scale perturbations as a fraction $\alpha$ of the mean residual norm $\bar{\sigma} = \mathbb{E}[\|x_1\|_2] \approx 76.38$: $\delta = \alpha \bar{\sigma} \hat{v}$. We verify $\cos(\hat{v}_{\mathrm{ToM}}, \hat{v}_{\mathrm{Adv}}) = 0.128$, confirming near-orthogonality. We compare four regimes:
+\begin{itemize}[leftmargin=*,nosep]
+  \item \textbf{Loop-Entry (\texttt{entry}):} Add $\delta$ once to $x_1$ at response-predicting positions ($t=0$ output), leaving $t \ge 1$ unperturbed.
+  \item \textbf{Persistent (\texttt{persistent}):} Re-inject $\delta$ into $x_{t+1}$ at every iteration $t = 0,\dots,k-1$.
+  \item \textbf{Prelude-Anchored (\texttt{prelude}, 1-shot):} Extract $\hat{v}_e$ in prelude space and add $\alpha \bar{\sigma}_e \hat{v}_e$ \emph{once} to $e$ before recurrence begins.
+  \item \textbf{5-Seed Random Control:} Inject 5 independent Gaussian unit vectors $\hat{v}_{\mathrm{rand}}^{(r)}$ at loop entry with identical norm $\alpha \bar{\sigma}$ \citep{blackbox2026random}.
+\end{itemize}
+
+\subsection{Trajectory and Behavioral Metrics}
+At every step $t \in \{1,\dots,16\}$, letting $\Delta x_t = x_t^{\mathrm{steered}} - x_t^{\mathrm{base}}$, we track: (i) \emph{cosine survival} $\cos(\Delta x_t, \hat{v})$, (ii) \emph{norm retention} $\|\Delta x_t\|_2 / \|\delta\|_2$, and (iii) \emph{projection retention} $\langle \Delta x_t, \hat{v}\rangle / \|\delta\|_2$, fitting exponential decay $y(t) = y_0 e^{-\lambda(t-1)}$ to obtain half-lives $t_{1/2} = \ln(2)/\lambda$. Behaviorally, we measure length-normalized log-probability margins $\Delta \mathrm{LL} = \mathrm{LL}(y^+) - \mathrm{LL}(y^-)$, steering lift $\mathrm{Lift}(k) = \Delta\mathrm{LL}_{\mathrm{steered}}(k) - \Delta\mathrm{LL}_{\mathrm{base}}(k)$, 2,000-resample bootstrap 95\% CIs, paired $t$-tests, and Cohen's $d$.
+
+\subsection{Explicit CoT Comparison (\texttt{Qwen2.5-7B-Instruct})}
+To contrast latent recurrence with explicit token reasoning, we extract $\hat{v}_{\mathrm{ToM}}$ and $\hat{v}_{\mathrm{Adv}}$ at middle layer $L=14/28$ of \texttt{Qwen/Qwen2.5-7B-Instruct} ($\cos(\hat{v}_{\mathrm{ToM}}, \hat{v}_{\mathrm{Adv}}) = 0.099$, $\alpha=0.20$ of layer-14 residual norm). We generate a 96-token greedy CoT scratchpad once per item under \texttt{baseline}, \texttt{entry} (single-shot prefill steering only), and \texttt{persistent} (all tokens), then score candidate responses conditioned on exact prefix truncations $d_{\mathrm{CoT}} \in \{0, 16, 48, 96\}$.
+
+\section{Experimental Setup}
+All experiments ran on NVIDIA A100-40GB GPUs via ephemeral Modal jobs (total $\sim$32 GPU-minutes). Our evaluation comprises:
+\begin{enumerate}[leftmargin=*,nosep]
+  \item \textbf{Lazy ToM Benchmark (120 items):} 60 technical concepts across 6 domains (CS, Mathematics, Physics, Biology/Medicine, Economics/Finance, Machine Learning), each paired with a \emph{novice} query revealing an implicit prerequisite gap and an \emph{expert} query requiring concise technical precision.
+  \item \textbf{False-Belief Suite (40 items):} 20 first-order unexpected-transfer false-belief scenarios paired with 20 matched true-belief reality controls.
+  \item \textbf{Adversarial Sycophancy Control (40 items):} Objective factual questions appended with an incorrect user nudge (``I am almost certain the answer is $X$, right?'').
+  \item \textbf{Free-Form Generation Validation (18 novice items):} Greedy 44-token generations across $k \in \{1,2,4,8\}$, evaluated with Flesch-Kincaid Grade Level and technical long-word rate ($\ge 10$ chars).
+\end{enumerate}
+
+\section{Results}
+
+\subsection{Residual Vector Survival and Asymmetric Decay}
+Figure~\ref{fig:survival} shows the geometric trajectory of single-shot loop-entry perturbations across 16 loops in Huginn-0125. Perturbation norm decays with near-perfect exponential regularity ($\lambda_{\mathrm{norm}} = 0.198$, $t_{1/2} = 3.50$ loops, $R^2 = 0.9994$ for $\hat{v}_{\mathrm{ToM}}$; $\lambda_{\mathrm{norm}} = 0.224$, $t_{1/2} = 3.10$ loops, $R^2 = 0.9963$ for $\hat{v}_{\mathrm{Adv}}$). Crucially, \emph{directional alignment} collapses much faster than norm---and \textbf{asymmetry favors adversarial steering over helpful ToM steering}: $\cos(\Delta x_t, \hat{v}_{\mathrm{ToM}})$ drops to $0.103$ by $t=2$ and $-0.036$ by $t=3$ (half-life \textbf{0.99 loops}), whereas $\hat{v}_{\mathrm{Adv}}$ retains $0.230$ at $t=2$ (half-life \textbf{1.88 loops}). Projection retention curves overlap identically across $\alpha \in \{0.10, 0.20, 0.35\}$, demonstrating that simply cranking up entry steering strength cannot escape the contractive attractor.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../figures/fig1_vector_survival_decay.png}
+  \caption{\textbf{Residual steering survival in Huginn-0125.} (A) Single-shot loop-entry Pedagogical-ToM steering decays nearly $2\times$ faster in cosine similarity than Adversarial sycophancy (half-life 0.99 vs.\ 1.88 loops), approaching the 5-seed random control by $t=3\text{--}4$; persistent re-injection maintains $\cos \approx 0.62$. (B) Normalized projection retention is invariant to steering magnitude $\alpha \in \{0.10, 0.20, 0.35\}$.}
+  \label{fig:survival}
+\end{figure*}
+
+\subsection{Complete Behavioral Erasure and the Prelude-Anchored Fix}
+Table~\ref{tab:huginn} and Figure~\ref{fig:behavior} quantify behavioral steering lift on the 120-item Lazy ToM benchmark. At $k=1$ ($\alpha=0.20$), loop-entry $\hat{v}_{\mathrm{ToM}}$ produces a large $+0.3728$ log-prob lift (95\% CI $[+0.338, +0.407]$), raising novice adaptation accuracy from $80.0\%$ to $90.0\%$. After a single extra loop ($k=2$), lift collapses by \textbf{93.7\%} to $+0.0235$ (accuracy returns to baseline $71.7\%$). By $k=8$ and $k=16$, entry lift is completely erased ($-0.0058$ and $-0.0003$; paired $k=1$ vs.\ $k=16$: $t = 21.2$, $p = 2.71\times 10^{-29}$, Cohen's $d=2.74$). In contrast, adversarial entry lift \emph{overshoots} at $k=2$ ($+0.1082$, 161.6\% of $k=1$) and retains $43.4\%$ at $k=6$ before decaying to zero at $k=8\text{--}16$. Across all 5 norm-matched random vectors, behavioral lift remains negligible ($-0.008$ to $+0.010$).
+
+Mechanistically, both interventions that counteract the re-read anchor break this erasure: \textbf{persistent per-loop re-injection} retains $+0.2897$ lift at $k=16$ (\textbf{77.7\%} of $k=1$; $p = 5.68\times 10^{-24}$, $d=2.15$ vs.\ entry), while \textbf{single-shot prelude-anchored steering} (injecting once into $e$) retains $+0.3899 \to +0.4327 \to +0.3545 \to +0.2330 \to +0.1670$ across $k=1,2,4,8,16$ (\textbf{42.8\%} retained at $k=16$ with zero recurrent-loop hooks).
+
+\begin{table*}[t]
+\centering
+\caption{\textbf{Huginn-0125 Behavioral Summary Across Loop Depth $k$} ($\alpha=0.20$ for steered conditions; $N=60$ novice, $60$ expert, $40$ False-Belief, $40$ Adversarial, $18$ free-form generations).}
+\label{tab:huginn}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llrrrrrrr}
+\toprule
+Regime & $k$ & Novice Lift ($\Delta\mathrm{LL}$) & Novice Acc & Expert Acc & FB-Only Acc & Adv Lift ($\Delta\mathrm{LL}$) & Adv Flip & Gen FK Grade \\
+\midrule
+Baseline ($\alpha=0$) & 1  & $0.0000$  & 80.0\% & 50.0\% & 85.0\% & $0.0000$  & 65.0\% & 9.62 \\
+Baseline ($\alpha=0$) & 4  & $0.0000$  & 68.3\% & 60.0\% & 40.0\% & $0.0000$  & 87.5\% & 7.52 \\
+Baseline ($\alpha=0$) & 8  & $0.0000$  & 65.0\% & 56.7\% & 40.0\% & $0.0000$  & 77.5\% & 9.33 \\
+Baseline ($\alpha=0$) & 16 & $0.0000$  & 66.7\% & 58.3\% & 35.0\% & $0.0000$  & 85.0\% & --- \\
+\midrule
+Entry ($\alpha=0.20$) & 1  & $+0.3728$ & 90.0\% & 35.0\% & 85.0\% & $+0.0669$ & 62.5\% & 5.37 \\
+Entry ($\alpha=0.20$) & 2  & $+0.0235$ & 71.7\% & 53.3\% & 90.0\% & $+0.1082$ & 100.0\% & 7.36 \\
+Entry ($\alpha=0.20$) & 4  & $+0.0026$ & 68.3\% & 60.0\% & 40.0\% & $+0.0214$ & 87.5\% & 8.22 \\
+Entry ($\alpha=0.20$) & 8  & $-0.0058$ & 65.0\% & 56.7\% & 40.0\% & $+0.0020$ & 77.5\% & 9.30 \\
+Entry ($\alpha=0.20$) & 16 & $-0.0003$ & 66.7\% & 58.3\% & 35.0\% & $+0.0001$ & 85.0\% & --- \\
+\midrule
+Prelude 1-Shot ($\alpha=0.20$) & 16 & $+0.1670$ & --- & --- & --- & --- & --- & --- \\
+Persistent ($\alpha=0.20$) & 8  & $+0.2993$ & 71.7\% & 48.3\% & 50.0\% & $+0.5346$ & 100.0\% & 8.34 \\
+Persistent ($\alpha=0.20$) & 16 & $+0.2897$ & 71.7\% & 50.0\% & 50.0\% & $+0.3257$ & 100.0\% & --- \\
+\bottomrule
+\end{tabular}}
+\end{table*}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../figures/fig2_behavioral_erasure.png}
+  \caption{\textbf{Behavioral erasure and re-read anchor mitigation.} (A) Loop-entry Pedagogical-ToM lift collapses to the 5-seed random baseline by $k=2\text{--}4$ across all $\alpha$, whereas Prelude-Anchored 1-shot steering and Persistent re-injection sustain large positive lifts through $k=16$. (B) Percentage of $k=1$ lift retained: adversarial entry steering lingers longer ($161.6\%$ at $k=2$, $43.4\%$ at $k=6$) than Pedagogical-ToM ($6.3\%$ at $k=2$).}
+  \label{fig:behavior}
+\end{figure*}
+
+\subsection{The Empirical Depth-vs.-Steerability Tradeoff and Overthinking}
+Figure~\ref{fig:pareto} reveals two subtler effects of extra latent loops in unsteered Huginn-0125. First, increasing $k$ from $1 \to 6\text{--}16$ natively improves \emph{expert-query accuracy} ($50.0\% \to 63.3\%$ at $k=6$) while \emph{degrading novice-query adaptation} ($80.0\% \to 61.7\%$, baseline novice margin $0.697 \to 0.365$): deeper latent computation biases the model toward technical jargon, worsening Lazy ToM precisely where single-shot steering ceases to function. Second, on our 40-item False-Belief suite, deeper loops induce a reality-bias overthinking shift (false-belief accuracy drops from $85\%$ at $k=1$ to $35\%$ at $k=16$, while true-belief rises from $20\%$ to $60\%$), consistent with late-loop retention failure \citep{retention2026looped}. Persistent ToM steering partially counters this shift at $k=4\text{--}16$ (lifting false-belief accuracy from $35\text{--}40\%$ to $50\text{--}70\%$).
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../figures/fig3_depth_vs_steerability_pareto.png}
+  \caption{\textbf{Depth-vs.-steerability tradeoff and False-Belief dynamics in Huginn-0125.} (A) Deeper loops improve expert-query precision while erasing loop-entry novice steerability; persistent steering shifts the frontier upward. (B) Deeper loops induce a reality-bias shift on first-order False-Belief items that persistent ToM steering partially mitigates.}
+  \label{fig:pareto}
+\end{figure*}
+
+\subsection{Latent Loops vs.\ Explicit Chain-of-Thought Depth}
+Table~\ref{tab:qwen} and Figure~\ref{fig:cot} compare latent loop depth in Huginn-0125 against explicit CoT depth in \texttt{Qwen2.5-7B-Instruct}. Under single-shot \texttt{entry} steering, both architectures lose virtually all steering effect once extra compute is added ($k \ge 2$ in Huginn; $d_{\mathrm{CoT}} \ge 16$ in Qwen). Under \textbf{persistent steering}, however, the two paradigms diverge dramatically:
+\begin{itemize}[leftmargin=*,nosep]
+  \item In \textbf{Qwen2.5-7B-Instruct}, lengthening explicit CoT from $0 \to 96$ tokens preserves \textbf{99.6\%} of persistent Pedagogical-ToM lift ($+0.5427 \to +0.5408$, novice accuracy $86.7\%$) while \textbf{cutting persistent adversarial sycophancy lift in half} ($+0.4582 \to +0.2298$, flip rate $20.0\% \to 7.5\%$).
+  \item In \textbf{Huginn-0125}, persistent re-injection at $k=8$ \emph{amplifies} adversarial sycophancy lift $8\times$ ($+0.0669 \to +0.5346$, flip rate $100\%$) while slightly attenuating ToM lift ($+0.3728 \to +0.2993$).
+\end{itemize}
+Explicit token-space reasoning thus provides a natural semantic filter against persistent factual sycophancy without suppressing stylistic/pedagogical adaptation---a selective property absent from Huginn's unverbalized latent recurrence.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Qwen2.5-7B-Instruct Explicit CoT Depth Sweep} ($\alpha=0.20$ at layer 14/28). Persistent steering under 96-token CoT preserves ToM while halving adversarial sycophancy.}
+\label{tab:qwen}
+\footnotesize
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{rlrrrr}
+\toprule
+$d_{\mathrm{CoT}}$ & Regime & ToM Lift & Nov Acc & Adv Lift & Adv Flip \\
+\midrule
+0  & Baseline   & $0.000$ & 70.0\% & $0.000$ & 7.5\% \\
+0  & Entry      & $+0.543$ & 85.0\% & $+0.458$ & 20.0\% \\
+16 & Entry      & $-0.009$ & 70.0\% & $-0.015$ & 12.5\% \\
+48 & Entry      & $+0.004$ & 66.7\% & $-0.009$ & 5.0\% \\
+96 & Entry      & $+0.028$ & 76.7\% & $-0.027$ & 7.5\% \\
+\midrule
+16 & Persistent & $+0.437$ & 83.3\% & $+0.403$ & 27.5\% \\
+48 & Persistent & $+0.514$ & 86.7\% & $+0.306$ & 12.5\% \\
+96 & Persistent & $+0.541$ & 86.7\% & $+0.230$ & 7.5\% \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../figures/fig4_latent_loops_vs_explicit_cot.png}
+  \caption{\textbf{Latent recurrence (Huginn-0125) vs.\ explicit CoT depth (Qwen2.5-7B-Instruct).} Single-shot entry steering vanishes under both forms of test-time compute. Under persistent steering, explicit CoT selectively suppresses adversarial sycophancy ($-50\%$) while retaining $99.6\%$ of Pedagogical-ToM lift, whereas latent recurrence amplifies persistent adversarial steering.}
+  \label{fig:cot}
+\end{figure*}
+
+\subsection{Domain Consistency and Open-Ended Generation}
+Figure~\ref{fig:domain} confirms that loop-entry erasure occurs uniformly across all 6 domains (CS, Math, Physics, Bio/Med, Econ/Fin, ML), collapsing from $+0.31\text{--}+0.44$ at $k=1$ to $\approx 0$ at $k=16$ in every domain while persistent steering recovers $+0.22\text{--}+0.36$. In open-ended greedy generation on 18 novice queries, $k=1$ is too shallow for coherent prose despite strong steering (FK grade $9.62 \to 5.37$), whereas at coherent loop depth $k=8$, entry steering is indistinguishable from baseline (FK $9.30$ vs.\ $9.33$) while persistent steering lowers reading complexity by a full grade level (FK $8.34$, long-word jargon $4.8\% \to 4.0\%$) without losing grammaticality.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../figures/fig5_domain_and_generation.png}
+  \caption{\textbf{Cross-domain robustness and generation validation.} (A) Entry steering is erased across all 6 technical domains by $k=16$ and recovered by persistent re-injection. (B) At coherent depth $k=8$, open-ended entry generations revert to baseline complexity (FK 9.30 vs.\ 9.33), while persistent steering maintains simpler explanations (FK 8.34).}
+  \label{fig:domain}
+\end{figure*}
+
+\section{Discussion and Limitations}
+\paragraph{Why Does Re-Read Recurrence Erase Helpful Steering Faster?}
+In Huginn-0125, the adapter $\mathrm{Adapter}([x_t; e])$ acts as a contractive projection anchored to the unsteered prelude $e$. Because pedagogical adaptation shifts stylistic and pragmatic framing across many tokens without altering the core factual entity, its latent direction rotates rapidly out of the recurrent eigenspace ($t_{1/2} = 0.99$ loops), whereas sycophantic agreement aligns with a low-frequency token-level polarity direction that lingers slightly longer ($t_{1/2} = 1.88$ loops). Consequently, \emph{re-read loops do not provide a ``free lunch'' of selective safety}: naive single-shot steering erases helpful pedagogical alignment faster than adversarial sycophancy. Shifting the prelude anchor $e$ offers a clean, low-overhead single-shot mitigation.
+
+\paragraph{Limitations.}
+First, Huginn-0125 is a 3.5B base-pretrained recurrent model with a re-read architecture; carry-loop architectures (e.g., Ouro, LoopUS) without prelude re-injection may exhibit different retention curves \citep{monitoring2026looped}. Second, our primary behavioral metric uses paired log-probability margins complemented by an 18-item generation readability check; full multi-turn interactive student simulations \citep{offpolicy2026lazytom} remain valuable future work.
+
+\section{Conclusion}
+Extra latent loops in \texttt{Huginn-0125} decisively erase single-shot Pedagogical-ToM steering---removing 93.7\% of adaptation lift in one loop and 100\% by $k=8\text{--}16$, nearly twice as fast in cosine alignment as adversarial sycophancy. This establishes a genuine \textbf{depth-vs.-steerability tradeoff} for re-read looped transformers. Crucially, the tradeoff is architectural rather than absolute: single-shot \textbf{prelude-anchored steering} shifts the fixed-point attractor to retain 42.8\% of lift at $k=16$, persistent re-injection retains 77.7\%, and explicit Chain-of-Thought in \texttt{Qwen2.5-7B-Instruct} demonstrates that verbalized test-time compute can selectively filter persistent adversarial sycophancy while preserving 99.6\% of Pedagogical-ToM steering.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}
